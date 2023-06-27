@@ -26,6 +26,7 @@
 #define _LARGEFILE64_SOURCE 1   /* required for stat64 on musl */
 
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -196,6 +197,54 @@ struct __timeval64
   uint64_t tv_sec;         /* Seconds */
   uint64_t tv_usec;        /* this is 64-bit, apparently! */
 };
+
+void log_message(const char* file, unsigned int line, const char* function, const char* format_msg)
+{
+  fprintf(stderr, "%s(%u) - %s:", file, line, function);
+  fprintf(stderr, "%s\n", format_msg);
+}
+
+
+void log_messageN(const char* file, unsigned int line, const char* function, const char* format_msg, ...)
+{
+  va_list args;
+  va_start(args, format_msg);
+
+  fprintf(stderr, "%s(%u) - %s:", file, line, function);
+  vfprintf(stderr, format_msg, args);
+  fprintf(stderr, "\n");
+
+  va_end(args);
+}
+
+//#define __ENABLE_LOGGER 1
+
+#ifdef __ENABLE_LOGGER
+
+#define DEBUG_LOG1(format_msg) \
+    log_message(__FILE__, __LINE__, __func__, (format_msg))
+
+#define DEBUG_LOG2(format_msg, a) \
+    log_messageN(__FILE__, __LINE__, __func__, (format_msg), (a))
+
+#define DEBUG_LOG3(format_msg, a, b) \
+    log_messageN(__FILE__, __LINE__, __func__, (format_msg), (a), (b))
+
+#define DEBUG_LOG4(format_msg, a, b, c) \
+    log_messageN(__FILE__, __LINE__, __func__, (format_msg), (a),(b),(c))
+
+#define DEBUG_LOG5(format_msg, a, b, c, d) \
+    log_messageN(__FILE__, __LINE__, __func__, (format_msg), (a),(b),(c),(d))
+
+#define DEBUG_LOG6(format_msg, a, b, c, d, e) \
+    log_messageN(__FILE__, __LINE__, __func__, (format_msg), (a),(b),(c),(d),(e))
+
+#define GET_MACRO(_1,_2,_3,_4,_5,_6,NAME,...) NAME
+#define DEBUG_LOG(...) GET_MACRO(__VA_ARGS__, DEBUG_LOG6, DEBUG_LOG5, DEBUG_LOG4, DEBUG_LOG3, DEBUG_LOG2, DEBUG_LOG1)(__VA_ARGS__)
+
+#else
+#define DEBUG_LOG(format_msg, ...) /* nothing */
+#endif
 
 /*
  * Per thread variable, which we turn on inside real_* calls to avoid modifying
@@ -1891,6 +1940,9 @@ int epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout)
   {
     return -1;
   }
+
+  //DEBUG_LOG("BW_LOG");
+
   if (user_rate_set && !dont_fake && timeout > 0)
   {
     real_timeout = (int) timeout * 1.0/user_rate;
@@ -1978,6 +2030,8 @@ int select(int nfds, fd_set *readfds,
     return -1;
   }
 
+  //DEBUG_LOG("BW_LOG");
+
   if (timeout != NULL)
   {
     if (user_rate_set && !dont_fake && (timeout->tv_sec > 0 || timeout->tv_usec > 0))
@@ -2041,6 +2095,8 @@ int pselect(int nfds, fd_set *readfds,
   {
     return -1;
   }
+
+  //DEBUG_LOG("BW_LOG");
 
   if (timeout != NULL)
   {
@@ -2174,6 +2230,8 @@ typedef enum {
 } ft_lib_compat_timer;
 
 
+int __clock_gettime(clockid_t clk_id, struct timespec* tp);
+
 /*
  * Faked timer_settime()
  * Does not affect timer speed when stepping clock with each time() call.
@@ -2184,9 +2242,12 @@ timer_settime_common(timer_t_or_int timerid, int flags,
          struct itimerspec *old_value, ft_lib_compat_timer compat,
          int abstime_flag)
 {
-  int result;
-  struct itimerspec new_real;
+  int result = 0;
+  struct itimerspec new_real = {0};
   struct itimerspec *new_real_pt = &new_real;
+  struct timespec copy = {0};
+
+  (void)copy;
 
   ftpl_init();
   if (new_value == NULL)
@@ -2200,24 +2261,49 @@ timer_settime_common(timer_t_or_int timerid, int flags,
   }
   else
   {
+    DEBUG_LOG("new_value: {it_interval: {tv_sec: %d, tv_nsec: %lld}, it_value: {tv_sec: %d, tv_nsec: %lld}}",
+      new_value->it_interval.tv_sec, new_value->it_interval.tv_nsec, new_value->it_value.tv_sec, new_value->it_value.tv_nsec);
+
     /* set it_value */
     if ((new_value->it_value.tv_sec != 0) ||
         (new_value->it_value.tv_nsec != 0))
     {
       if (flags & abstime_flag)
       {
-        struct timespec tdiff, timeadj;
-        timespecsub(&new_value->it_value, &user_faked_time_timespec, &timeadj);
-        if (user_rate_set)
+        struct timespec tdiff, timeadj, passed_value, cur_time;
+
+        DEBUG_LOG("ABSOLUTE timer id: %d", timerid);
+
+        /// Special case to be handled: once absolute time is specified and it is lower than current one, timer should pass immediately. 
+          __clock_gettime(CLOCK_REALTIME, &cur_time);
+
+        passed_value = new_value->it_value;
+
+        if(timespeccmp(&passed_value, &cur_time, <))
         {
-          timespecmul(&timeadj, 1.0/user_rate, &tdiff);
+          DEBUG_LOG("new_value: {it_value: {tv_sec: %lld, tv_nsec: %lld}} is less than cur_time: {tv_sec: %lld, tv_nsec: %lld}}",
+            (long long)new_value->it_value.tv_sec, new_value->it_value.tv_nsec, (long long)cur_time.tv_sec, cur_time.tv_nsec);
+
+          new_real.it_value = new_value->it_value; /// Leave it as is to be still less than cur_time.
         }
         else
         {
-          tdiff = timeadj;
+          DEBUG_LOG("new_value: {it_value: {tv_sec: %lld, tv_nsec: %lld}} is >= than cur_time: {tv_sec: %lld, tv_nsec: %lld}}",
+            (long long)new_value->it_value.tv_sec, new_value->it_value.tv_nsec, (long long)cur_time.tv_sec, cur_time.tv_nsec);
+
+          timespecsub(&new_value->it_value, &user_faked_time_timespec, &timeadj);
+          if (user_rate_set)
+          {
+            timespecmul(&timeadj, 1.0/user_rate, &tdiff);
+          }
+          else
+          {
+            tdiff = timeadj;
+          }
+          /* only CLOCK_REALTIME is handled */
+          timespecadd(&ftpl_starttime.real, &tdiff, &new_real.it_value);
         }
-        /* only CLOCK_REALTIME is handled */
-        timespecadd(&ftpl_starttime.real, &tdiff, &new_real.it_value);
+
       }
       else
       {
@@ -2247,6 +2333,9 @@ timer_settime_common(timer_t_or_int timerid, int flags,
     }
   }
 
+  DEBUG_LOG("new_real_pt: {it_interval: {tv_sec: %d, tv_nsec: %lld}, it_value: {tv_sec: %d, tv_nsec: %lld}}", new_real_pt->it_interval.tv_sec,
+    new_real_pt->it_interval.tv_nsec, new_real_pt->it_value.tv_sec, new_real_pt->it_value.tv_nsec);
+
   switch (compat)
   {
     case FT_COMPAT_GLIBC_2_2:
@@ -2262,27 +2351,36 @@ timer_settime_common(timer_t_or_int timerid, int flags,
                     flags, new_real_pt, old_value));
        break;
     default:
+      DEBUG_LOG("Broken compat");
       result = -1;
       break;
   }
 
   if (result == -1)
   {
+    DEBUG_LOG("Call failed.");
     return result;
   }
 
   /* fake returned parts */
   if ((old_value != NULL) && !dont_fake)
   {
-    if ((old_value->it_value.tv_sec != 0) ||
-        (old_value->it_value.tv_nsec != 0))
+    if ((flags & abstime_flag) && ((old_value->it_value.tv_sec != 0) ||
+        (old_value->it_value.tv_nsec != 0)))
     {
+      copy = old_value->it_value;
       result = fake_clock_gettime(CLOCK_REALTIME, &old_value->it_value);
+
+      DEBUG_LOG("Assumed CLOCK_REALTIME, copy: {tv_sec: %d, tv_nsec: %lld}, old_value->it_value: {tv_sec: %d, tv_nsec: %lld}, result: %d", copy.tv_sec, copy.tv_nsec, old_value->it_value.tv_sec, old_value->it_value.tv_nsec, result);
     }
     if (user_rate_set && ((old_value->it_interval.tv_sec != 0) ||
        (old_value->it_interval.tv_nsec != 0)))
     {
+      copy = old_value->it_interval;
       timespecmul(&old_value->it_interval, user_rate, &old_value->it_interval);
+
+      DEBUG_LOG("Correcting old_value->it_interval from: {tv_sec: %d, tv_nsec: %lld} to: {tv_sec: %d, tv_nsec: %lld}", copy.tv_sec, copy.tv_nsec,
+        old_value->it_interval.tv_sec, old_value->it_interval.tv_nsec);
     }
   }
 
