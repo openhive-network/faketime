@@ -37,6 +37,10 @@ functest:
 %_test: %_test.c
 	${CC} -o $@ ${CFLAGS} $<
 
+# Timer settime absolute past time test (for Bartek Wrona's fix)
+test_timer_settime_absolute_past: test_timer_settime_absolute_past.c
+	${CC} -o $@ ${CFLAGS} $< ${LDFLAGS}
+
 randomtest: repeat_random
 	./randomtest.sh
 
@@ -76,7 +80,7 @@ use_lib_%: _use_lib_test.c snippets/%.c lib%.so
 ## cleanup and metainformation
 
 clean:
-	@rm -f ${OBJ} timetest getrandom_test syscall_test $(foreach f,${TEST_SNIPPETS},use_lib_${f} lib${f}.so run_${f}) variadic_promotion variadic/*.o repeat_random libmallocintercept.so
+	@rm -f ${OBJ} timetest getrandom_test syscall_test test_timer_settime_absolute_past $(foreach f,${TEST_SNIPPETS},use_lib_${f} lib${f}.so run_${f}) variadic_promotion variadic/*.o repeat_random libmallocintercept.so
 
 distclean: clean
 	@echo
